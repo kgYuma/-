@@ -1,0 +1,374 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="UTF-8">
+  <title>落ちものパズル（ストックプレビュー付き）</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no">
+  <style>
+    body {
+      background: #222;
+      color: #fff;
+      margin: 0;
+      padding: 0;
+      font-family: sans-serif;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+    }
+
+    #score {
+      font-size: 24px;
+      margin: 10px;
+      display: none;
+    }
+
+    canvas {
+      background: #000;
+      border: 3px solid #555;
+      touch-action: none;
+      display: none;
+    }
+
+    .controls {
+      margin-top: 10px;
+      display: none;
+      gap: 10px;
+      flex-wrap: wrap;
+      justify-content: center;
+    }
+
+    .btn {
+      background: #444;
+      color: white;
+      font-size: 20px;
+      border: none;
+      padding: 10px 20px;
+      border-radius: 8px;
+      min-width: 60px;
+      touch-action: manipulation;
+    }
+
+    .btn:active {
+      background: #666;
+    }
+
+    /* スタート画面 */
+    #startScreen {
+      position: absolute;
+      top: 0; left: 0; right: 0; bottom: 0;
+      display: flex;
+      flex-direction: column;
+      justify-content: center;
+      align-items: center;
+      background: rgba(0,0,0,0.9);
+      z-index: 10;
+    }
+
+    #startScreen h1 {
+      font-size: 32px;
+      margin-bottom: 20px;
+    }
+
+    #startBtn {
+      background: #28a745;
+      color: white;
+      font-size: 24px;
+      padding: 15px 40px;
+      border: none;
+      border-radius: 10px;
+      cursor: pointer;
+    }
+
+    #startBtn:hover {
+      background: #3ecf5b;
+    }
+
+    /* HOLDプレビュー */
+    #holdArea {
+      display: none;
+      margin-top: 10px;
+      text-align: center;
+    }
+
+    #holdArea canvas {
+      display: block;
+      margin: 5px auto;
+      background: #000;
+      border: 2px solid #888;
+    }
+  </style>
+</head>
+<body>
+  <div id="score">スコア: 0</div>
+  <canvas id="game" width="240" height="400"></canvas>
+
+  <div id="holdArea">
+    <div>HOLD</div>
+    <canvas id="holdCanvas" width="80" height="80"></canvas>
+  </div>
+
+  <div class="controls">
+    <button class="btn" id="left">←</button>
+    <button class="btn" id="rotate">⟳</button>
+    <button class="btn" id="right">→</button>
+    <button class="btn" id="down">↓</button>
+    <button class="btn" id="holdBtn">HOLD</button>
+  </div>
+
+  <!-- スタート画面 -->
+  <div id="startScreen">
+    <h1>落ちものパズル</h1>
+    <button id="startBtn">スタート</button>
+  </div>
+
+  <script>
+    const canvas = document.getElementById('game');
+    const context = canvas.getContext('2d');
+    context.scale(20, 20);
+
+    const scoreEl = document.getElementById('score');
+    const holdCanvas = document.getElementById('holdCanvas');
+    const holdCtx = holdCanvas.getContext('2d');
+    let score = 0;
+
+    const audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+
+    function playSound(frequency = 440, duration = 0.1, type = 'sine') {
+      const osc = audioCtx.createOscillator();
+      const gain = audioCtx.createGain();
+      osc.connect(gain);
+      gain.connect(audioCtx.destination);
+      osc.type = type;
+      osc.frequency.value = frequency;
+      gain.gain.setValueAtTime(0.1, audioCtx.currentTime);
+      osc.start();
+      osc.stop(audioCtx.currentTime + duration);
+    }
+
+    function createPiece(type) {
+      switch (type) {
+        case 'T': return [[0, 0, 0],[1, 1, 1],[0, 1, 0]];
+        case 'O': return [[2, 2],[2, 2]];
+        case 'L': return [[0, 3, 0],[0, 3, 0],[0, 3, 3]];
+        case 'J': return [[0, 4, 0],[0, 4, 0],[4, 4, 0]];
+        case 'I': return [[0, 5, 0, 0],[0, 5, 0, 0],[0, 5, 0, 0],[0, 5, 0, 0]];
+        case 'S': return [[0, 6, 6],[6, 6, 0],[0, 0, 0]];
+        case 'Z': return [[7, 7, 0],[0, 7, 7],[0, 0, 0]];
+      }
+    }
+
+    function createMatrix(w, h) {
+      const matrix = [];
+      while (h--) matrix.push(new Array(w).fill(0));
+      return matrix;
+    }
+
+    function drawMatrix(matrix, offset, ctx, scale = 20) {
+      ctx.scale(scale, scale);
+      matrix.forEach((row, y) => {
+        row.forEach((value, x) => {
+          if (value !== 0) {
+            ctx.fillStyle = colors[value];
+            ctx.fillRect(x + offset.x, y + offset.y, 1, 1);
+          }
+        });
+      });
+      ctx.setTransform(1,0,0,1,0,0); // リセット
+    }
+
+    function draw() {
+      context.fillStyle = '#000';
+      context.fillRect(0, 0, canvas.width, canvas.height);
+      drawMatrix(arena, {x: 0, y: 0}, context);
+      drawMatrix(player.matrix, player.pos, context);
+    }
+
+    function collide(arena, player) {
+      const [m, o] = [player.matrix, player.pos];
+      for (let y = 0; y < m.length; ++y) {
+        for (let x = 0; x < m[y].length; ++x) {
+          if (m[y][x] !== 0 &&
+              (arena[y + o.y] && arena[y + o.y][x + o.x]) !== 0) {
+            return true;
+          }
+        }
+      }
+      return false;
+    }
+
+    function merge(arena, player) {
+      player.matrix.forEach((row, y) => {
+        row.forEach((value, x) => {
+          if (value !== 0) {
+            arena[y + player.pos.y][x + player.pos.x] = value;
+          }
+        });
+      });
+      playSound(200, 0.1, 'triangle'); // ブロック固定音
+    }
+
+    function arenaSweep() {
+      let rowCount = 0;
+      outer: for (let y = arena.length - 1; y >= 0; --y) {
+        for (let x = 0; x < arena[y].length; ++x) {
+          if (arena[y][x] === 0) continue outer;
+        }
+        const row = arena.splice(y, 1)[0].fill(0);
+        arena.unshift(row);
+        ++y;
+        rowCount++;
+      }
+      if (rowCount > 0) {
+        score += rowCount * 100;
+        scoreEl.textContent = `スコア: ${score}`;
+        playSound(800, 0.2, 'sawtooth'); // 行消去音
+      }
+    }
+
+    function rotate(matrix, dir) {
+      for (let y = 0; y < matrix.length; ++y) {
+        for (let x = 0; x < y; ++x) {
+          [matrix[x][y], matrix[y][x]] = [matrix[y][x], matrix[x][y]];
+        }
+      }
+      if (dir > 0) matrix.forEach(row => row.reverse());
+      else matrix.reverse();
+    }
+
+    function playerDrop() {
+      player.pos.y++;
+      if (collide(arena, player)) {
+        player.pos.y--;
+        merge(arena, player);
+        playerReset();
+        arenaSweep();
+        canHold = true;
+      }
+      dropCounter = 0;
+    }
+
+    function playerMove(dir) {
+      player.pos.x += dir;
+      if (collide(arena, player)) {
+        player.pos.x -= dir;
+      }
+    }
+
+    function playerRotate(dir) {
+      const pos = player.pos.x;
+      let offset = 1;
+      rotate(player.matrix, dir);
+      while (collide(arena, player)) {
+        player.pos.x += offset;
+        offset = -(offset + (offset > 0 ? 1 : -1));
+        if (offset > player.matrix[0].length) {
+          rotate(player.matrix, -dir);
+          player.pos.x = pos;
+          return;
+        }
+      }
+    }
+
+    function playerReset() {
+      const pieces = 'TJLOSZI';
+      player.matrix = createPiece(pieces[Math.floor(Math.random() * pieces.length)]);
+      player.pos.y = 0;
+      player.pos.x = (arena[0].length / 2 | 0) - (player.matrix[0].length / 2 | 0);
+      if (collide(arena, player)) {
+        arena.forEach(row => row.fill(0));
+        score = 0;
+        scoreEl.textContent = `スコア: ${score}`;
+        playSound(100, 1, 'square'); // ゲームオーバー音
+        alert("ゲームオーバー！");
+      }
+    }
+
+    // -------- ストック機能 --------
+    let holdPiece = null;
+    let canHold = true;
+
+    function hold() {
+      if (!canHold) return;
+      if (holdPiece === null) {
+        holdPiece = player.matrix;
+        playerReset();
+      } else {
+        const temp = player.matrix;
+        player.matrix = holdPiece;
+        holdPiece = temp;
+        player.pos.y = 0;
+        player.pos.x = (arena[0].length / 2 | 0) - (player.matrix[0].length / 2 | 0);
+      }
+      canHold = false;
+      drawHold();
+    }
+
+    function drawHold() {
+      holdCtx.fillStyle = "#000";
+      holdCtx.fillRect(0,0,holdCanvas.width,holdCanvas.height);
+      if (holdPiece) {
+        // 中央に描画
+        const offset = {x: 1, y: 1};
+        drawMatrix(holdPiece, offset, holdCtx, 20);
+      }
+    }
+
+    let dropCounter = 0;
+    let dropInterval = 1000;
+    let lastTime = 0;
+
+    function update(time = 0) {
+      const deltaTime = time - lastTime;
+      lastTime = time;
+      dropCounter += deltaTime;
+      if (dropCounter > dropInterval) {
+        playerDrop();
+      }
+      draw();
+      requestAnimationFrame(update);
+    }
+
+    const colors = [
+      null,
+      '#FF0D72', '#0DC2FF', '#0DFF72',
+      '#F538FF', '#FF8E0D', '#FFE138', '#3877FF'
+    ];
+
+    const arena = createMatrix(12, 20);
+    const player = {
+      pos: {x: 0, y: 0},
+      matrix: null,
+    };
+
+    // キーボード対応（PC）
+    document.addEventListener('keydown', event => {
+      if (event.key === 'ArrowLeft') playerMove(-1);
+      else if (event.key === 'ArrowRight') playerMove(1);
+      else if (event.key === 'ArrowDown') playerDrop();
+      else if (event.key === 'q') playerRotate(-1);
+      else if (event.key === 'w') playerRotate(1);
+      else if (event.key === 'h' || event.key === 'H') hold();
+    });
+
+    // タッチ対応（iPad）
+    document.getElementById('left').addEventListener('click', () => playerMove(-1));
+    document.getElementById('right').addEventListener('click', () => playerMove(1));
+    document.getElementById('down').addEventListener('click', () => playerDrop());
+    document.getElementById('rotate').addEventListener('click', () => playerRotate(1));
+    document.getElementById('holdBtn').addEventListener('click', () => hold());
+
+    // ゲーム開始処理
+    document.getElementById('startBtn').addEventListener('click', () => {
+      document.getElementById('startScreen').style.display = "none";
+      canvas.style.display = "block";
+      document.querySelector(".controls").style.display = "flex";
+      scoreEl.style.display = "block";
+      document.getElementById("holdArea").style.display = "block";
+
+      audioCtx.resume();
+      playerReset();
+      update();
+    });
+  </script>
+</body>
+</html>
